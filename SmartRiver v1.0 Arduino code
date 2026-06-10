@@ -1,0 +1,176 @@
+#include <WiFi.h>
+#include <ThingSpeak.h>
+
+const char* SSID_WIFI = "Hp_huda";       
+const char* PASS_WIFI = "11111111";   
+
+unsigned long CHANNEL_ID = 3400888;              
+const char* WRITE_API_KEY = "SG8HDUWDYTQJBP45";     
+
+WiFiClient client;
+
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+#define RAIN_PIN 34
+
+#define LED_HIJAU 25
+#define LED_KUNING 26
+#define LED_MERAH 27
+#define BUZZER_PIN 14  
+
+const float TINGGI_MAKSIMAL = 450.0;
+unsigned long waktuSBLM = 0;
+unsigned long waktuSensorSBLM = 0;
+const long intervalThingSpeak = 15000;
+const long intervalSensor = 1000;
+
+float jarak = -1;
+int hujan = 0;
+float tinggiAir = 0;
+int statusBanjir = 0; 
+int statusBuzzer = 0; 
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  pinMode(LED_HIJAU, OUTPUT);
+  pinMode(LED_KUNING, OUTPUT);
+  pinMode(LED_MERAH, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT); 
+
+  Serial.print("Menghubungkan ke WiFi: ");
+  Serial.println(SSID_WIFI);
+  WiFi.begin(SSID_WIFI, PASS_WIFI);
+  
+  int timeout = 0;
+  while (WiFi.status() != WL_CONNECTED && timeout < 10) {
+    delay(500);
+    Serial.print(".");
+    timeout++;
+  }
+  
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi Terhubung!");
+    Serial.print("IP Address: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi tidak ditemukan! Offline Mode.");
+  }
+
+  ThingSpeak.begin(client);
+}
+
+float bacaJarak() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+
+  long durasi = pulseIn(ECHO_PIN, HIGH, 40000);
+  if (durasi == 0) return -1;
+
+  float j = durasi * 0.034 / 2;
+  if (j > TINGGI_MAKSIMAL) return -1;
+  return j;
+}
+
+void loop() {
+  unsigned long waktuSEKARANG = millis();
+
+  if (waktuSEKARANG - waktuSensorSBLM >= intervalSensor) {
+    waktuSensorSBLM = waktuSEKARANG;
+
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[Peringatan] WiFi terputus! Mencoba ulang...");
+      WiFi.begin(SSID_WIFI, PASS_WIFI); 
+    }
+
+    jarak = bacaJarak();
+    hujan = analogRead(RAIN_PIN);
+    tinggiAir = 0;
+    statusBanjir = 0; 
+    statusBuzzer = 0; 
+
+    Serial.println("========================");
+
+    digitalWrite(LED_HIJAU, LOW);
+    digitalWrite(LED_KUNING, LOW);
+    digitalWrite(LED_MERAH, LOW);
+
+    if (jarak == -1) {
+      Serial.println("Jarak Air : Tidak Terbaca");
+      tinggiAir = 0; 
+    } else {
+      tinggiAir = TINGGI_MAKSIMAL - jarak;
+      if (tinggiAir < 0) tinggiAir = 0;
+      Serial.print("Jarak ke Air : "); Serial.print(jarak); Serial.println(" cm");
+      Serial.print("Ketinggian Air: "); Serial.print(tinggiAir); Serial.println(" cm");
+    }
+
+    Serial.print("Sensor Hujan : "); Serial.println(hujan);
+
+    if (jarak == -1) {
+      Serial.println("STATUS : SENSOR ERROR");
+      noTone(BUZZER_PIN);
+    }
+    else if (jarak >= 0 && jarak <= 50) {
+      digitalWrite(LED_MERAH, HIGH);
+      Serial.println("STATUS : BAHAYA (Air Meluap / Kritis)");
+      statusBanjir = 2;
+      statusBuzzer = 1;
+    }
+    else if (jarak > 50 && jarak <= 100) {
+      digitalWrite(LED_KUNING, HIGH);
+      Serial.println("STATUS : SIAGA (Waspada Air Naik)");
+      statusBanjir = 1;
+      statusBuzzer = 1;
+    }
+    else {
+      digitalWrite(LED_HIJAU, HIGH);
+      Serial.println("STATUS : AMAN");
+      statusBanjir = 0;
+      statusBuzzer = 0;
+      noTone(BUZZER_PIN);
+    }
+
+    Serial.println(hujan < 3300 ? "CUACA  : HUJAN" : "CUACA  : TIDAK HUJAN");
+    Serial.println("========================\n");
+  }
+
+  if (statusBanjir == 2) {
+    for (int rep = 0; rep < 3; rep++) {
+      for (int hz = 500; hz <= 1500; hz += 10) { tone(BUZZER_PIN, hz); delay(1); }
+      for (int hz = 1500; hz >= 500; hz -= 10) { tone(BUZZER_PIN, hz); delay(1); }
+    }
+    noTone(BUZZER_PIN);
+    delay(100);
+  }
+  else if (statusBanjir == 1) {
+    for (int hz = 600; hz <= 1000; hz += 20) { tone(BUZZER_PIN, hz); delay(5); }
+    for (int hz = 1000; hz >= 600; hz -= 20) { tone(BUZZER_PIN, hz); delay(5); }
+    noTone(BUZZER_PIN);
+    delay(300);
+  }
+
+  if (waktuSEKARANG - waktuSBLM >= intervalThingSpeak) {
+    waktuSBLM = waktuSEKARANG;
+
+    if (WiFi.status() == WL_CONNECTED) {
+      ThingSpeak.setField(1, tinggiAir);    
+      ThingSpeak.setField(2, statusBanjir);  
+      ThingSpeak.setField(3, hujan);         
+      ThingSpeak.setField(4, statusBuzzer); 
+
+      int res = ThingSpeak.writeFields(CHANNEL_ID, WRITE_API_KEY);
+      if (res == 200) {
+        Serial.println(">>> ThingSpeak: Berhasil!");
+      } else {
+        Serial.println(">>> ThingSpeak: Gagal. Error: " + String(res));
+      }
+    } else {
+      Serial.println(">>> ThingSpeak: Dilewati (Offline).");
+    }
+  }
+}
